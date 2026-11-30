@@ -107,6 +107,19 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
           terraform_wrapper: false
+      - name: TEMP debug, show OIDC identity claims (remove after fixing)
+        run: |
+          echo "role being assumed: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/payments-gha-plan"
+          tok=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          # print only the identity claims, never the token itself
+          python3 - "$tok" <<'PY'
+          import sys, json, base64
+          p = sys.argv[1].split(".")[1]
+          p += "=" * (-len(p) % 4)
+          c = json.loads(base64.urlsafe_b64decode(p))
+          print({k: c.get(k) for k in ("sub", "aud", "repository", "repository_owner", "event_name", "ref")})
+          PY
       - name: assume the read-only plan role (OIDC)
         uses: aws-actions/configure-aws-credentials@v4
         with:
