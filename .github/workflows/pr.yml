@@ -57,13 +57,12 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
       - name: trivy scan, fail on HIGH or CRITICAL with a fix available
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: payments-api:pr-${{ github.sha }}
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
-          vuln-type: os,library
+        run: |
+          # Pinned Trivy container, run directly instead of a third party action.
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.1 image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            payments-api:pr-${{ github.sha }}
       - name: check the container runs as non-root
         run: |
           user=$(docker run --rm --entrypoint id payments-api:pr-${{ github.sha }} -u)

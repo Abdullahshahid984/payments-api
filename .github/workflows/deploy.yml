@@ -59,12 +59,11 @@ jobs:
       - name: build
         run: docker build -t "$REPO_URL:${{ github.sha }}" app
       - name: scan the exact image we are about to push
-        uses: aquasecurity/trivy-action@0.28.0
-        with:
-          image-ref: ${{ env.REPO_URL }}:${{ github.sha }}
-          severity: HIGH,CRITICAL
-          ignore-unfixed: true
-          exit-code: "1"
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.1 image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "$REPO_URL:${{ github.sha }}"
       - name: push and capture the digest
         id: push
         run: |
