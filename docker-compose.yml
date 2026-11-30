@@ -1,0 +1,32 @@
+# Local run: the API plus LocalStack for DynamoDB. No AWS account, no cost.
+#   docker compose up --build
+#   curl -s localhost:3000/health
+services:
+  localstack:
+    image: localstack/localstack:3
+    ports: ["4566:4566"]
+    environment:
+      SERVICES: dynamodb
+    volumes:
+      - ./localstack-init:/etc/localstack/init/ready.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "awslocal dynamodb describe-table --table-name payments-local >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  api:
+    build: ./app
+    ports: ["3000:3000"]
+    depends_on:
+      localstack:
+        condition: service_healthy
+    environment:
+      PORT: "3000"
+      TABLE_NAME: payments-local
+      AWS_REGION: us-east-1
+      DYNAMODB_ENDPOINT: http://localstack:4566
+      # LocalStack accepts any credentials. These are dummies, not real keys.
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+    read_only: true

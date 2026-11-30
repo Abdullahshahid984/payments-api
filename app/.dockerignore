@@ -1,0 +1,7 @@
+node_modules
+test
+.git
+*.md
+.env*
+Dockerfile
+eslint.config.js

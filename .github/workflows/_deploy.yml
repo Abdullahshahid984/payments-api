@@ -1,0 +1,92 @@
+name: deploy-environment
+
+# Reusable. Applies the stack for one environment with a given image digest, then smoke tests it.
+on:
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: true
+      image:
+        type: string
+        required: true
+        description: "Image pinned by digest (repo@sha256:...)"
+      require_running_on:
+        type: string
+        required: false
+        default: ""
+        description: "Refuse to deploy unless this environment is already running the same image"
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: deploy ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # The environment gives us (a) the OIDC subject the deploy role trusts and
+    # (b) the manual approval gate for production.
+    environment: ${{ inputs.environment }}
+    permissions:
+      id-token: write
+      contents: read
+    env:
+      AWS_REGION: us-east-1
+      ENVIRONMENT: ${{ inputs.environment }}
+      IMAGE: ${{ inputs.image }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.10.5
+          terraform_wrapper: false
+      - name: assume the deploy role for this environment (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/payments-gha-deploy-${{ inputs.environment }}
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: deploy-${{ inputs.environment }}-${{ github.run_id }}
+
+      - name: image must be a digest and must be the one already proven on staging
+        env:
+          REQUIRE_ON: ${{ inputs.require_running_on }}
+          REPO_URL: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/payments-api
+        run: |
+          [[ "$IMAGE" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "image is not pinned by digest: $IMAGE"; exit 1; }
+          if [[ -n "$REQUIRE_ON" ]]; then
+            running=$(aws ecs describe-task-definition --task-definition "$(aws ecs describe-services \
+              --cluster "payments-$REQUIRE_ON" --services app --query 'services[0].taskDefinition' --output text)" \
+              --query 'taskDefinition.containerDefinitions[0].image' --output text)
+            echo "$REQUIRE_ON runs: $running"
+            echo "promoting: $IMAGE"
+            [[ "$running" == "$IMAGE" ]] || { echo "refusing: $REQUIRE_ON is not running this exact image"; exit 1; }
+          fi
+
+      - name: init
+        run: |
+          terraform -chdir=terraform/stack init -input=false \
+            -backend-config=env/${ENVIRONMENT}.backend.hcl \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+
+      - name: plan
+        run: |
+          set -o pipefail
+          terraform -chdir=terraform/stack plan -input=false \
+            -var-file=env/${ENVIRONMENT}.tfvars -var "image_uri=${IMAGE}" \
+            -out=tfplan -no-color | tee plan.txt
+          { echo "### plan: ${ENVIRONMENT}"; echo '```'; tail -n 60 plan.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      # Applies the saved plan from the step above, so what ran is what was printed.
+      # wait_for_steady_state + the ECS circuit breaker mean this step fails (and
+      # ECS rolls back) if the new tasks do not become healthy.
+      - name: apply
+        run: terraform -chdir=terraform/stack apply -input=false tfplan
+
+      - name: smoke test
+        env:
+          SMOKE_INSECURE: ${{ vars.SMOKE_INSECURE }}
+        run: |
+          url=$(terraform -chdir=terraform/stack output -raw url)
+          echo "testing $url"
+          scripts/smoke-test.sh "$url"

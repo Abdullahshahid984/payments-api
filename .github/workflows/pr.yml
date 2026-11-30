@@ -1,0 +1,137 @@
+name: pr
+
+# Runs on pull requests only. Nothing here applies infrastructure or pushes an
+# image. It uses `pull_request` (not `pull_request_target`), so code from a fork
+# never runs with repository secrets. The only AWS access is the read-only plan
+# role, and only for pull requests from this same repository.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  AWS_REGION: us-east-1
+  TF_VERSION: 1.10.5
+
+jobs:
+  app:
+    name: lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - name: audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+  image-scan:
+    name: build and scan image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: build (not pushed)
+        uses: docker/build-push-action@v6
+        with:
+          context: app
+          load: true
+          push: false
+          tags: payments-api:pr-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: trivy scan, fail on HIGH or CRITICAL with a fix available
+        run: |
+          # Pinned Trivy container, run directly instead of a third party action.
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.1 image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            payments-api:pr-${{ github.sha }}
+      - name: check the container runs as non-root
+        run: |
+          user=$(docker run --rm --entrypoint id payments-api:pr-${{ github.sha }} -u)
+          echo "container uid: $user"
+          test "$user" != "0"
+
+  terraform-static:
+    name: terraform fmt and validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - run: terraform fmt -check -recursive -diff terraform
+      - name: validate (no backend, no credentials)
+        run: |
+          for dir in terraform/bootstrap terraform/stack; do
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+          done
+
+  terraform-plan:
+    name: plan (${{ matrix.environment }})
+    # Fork pull requests get no OIDC token, so they cannot plan. That is intended.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: terraform-static
+    permissions:
+      id-token: write # request the OIDC token
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        environment: [staging, production]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: ${{ env.TF_VERSION }}
+          terraform_wrapper: false
+      - name: assume the read-only plan role (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/payments-gha-plan
+          aws-region: ${{ env.AWS_REGION }}
+          role-session-name: plan-${{ matrix.environment }}-${{ github.run_id }}
+      - name: init
+        run: |
+          terraform -chdir=terraform/stack init -input=false \
+            -backend-config=env/${{ matrix.environment }}.backend.hcl \
+            -backend-config="bucket=${{ vars.TF_STATE_BUCKET }}"
+      - name: plan
+        env:
+          REPO_URL: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/payments-api
+        run: |
+          set -o pipefail
+          # Plan against the image that is running now, so the plan shows only infrastructure changes.
+          image=$(scripts/current-image.sh "${{ matrix.environment }}" "$REPO_URL")
+          # -lock=false keeps this role strictly read-only (no lock file writes in S3).
+          terraform -chdir=terraform/stack plan -input=false -lock=false \
+            -var-file=env/${{ matrix.environment }}.tfvars \
+            -var "image_uri=$image" -no-color | tee plan.txt
+          {
+            echo "### terraform plan: ${{ matrix.environment }}"
+            echo '```'
+            tail -n 60 plan.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

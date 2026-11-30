@@ -1,0 +1,97 @@
+name: deploy
+
+# After merge to main only: build the image once, tag it with the commit SHA,
+# deploy that exact digest to staging, smoke test, then (after a manual approval
+# on the "production" GitHub environment) deploy the SAME digest to production.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# One deployment at a time. A newer push waits instead of racing the current one.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+
+  build:
+    name: build once, scan, push by SHA
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image: ${{ steps.push.outputs.image }}
+    env:
+      REPO_URL: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/payments-api
+    steps:
+      - uses: actions/checkout@v4
+      - name: assume the ECR push role (OIDC, main branch only)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/payments-gha-ecr-push
+          aws-region: ${{ env.AWS_REGION }}
+      - uses: aws-actions/amazon-ecr-login@v2
+      - name: build
+        run: docker build -t "$REPO_URL:${{ github.sha }}" app
+      - name: scan the exact image we are about to push
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+            aquasec/trivy:0.58.1 image \
+            --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 \
+            "$REPO_URL:${{ github.sha }}"
+      - name: push and capture the digest
+        id: push
+        run: |
+          docker push "$REPO_URL:${{ github.sha }}"
+          # repo@sha256:... is what both environments will run. Tags are only for humans.
+          image=$(docker inspect --format '{{index .RepoDigests 0}}' "$REPO_URL:${{ github.sha }}")
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "### image" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`$image\` (tag \`${{ github.sha }}\`)" >> "$GITHUB_STEP_SUMMARY"
+
+  staging:
+    needs: build
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: staging
+      image: ${{ needs.build.outputs.image }}
+
+  production:
+    # Waits for a reviewer: the "production" GitHub environment has required reviewers.
+    needs: [build, staging]
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: production
+      image: ${{ needs.build.outputs.image }}
+      require_running_on: staging
