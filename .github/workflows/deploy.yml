@@ -26,7 +26,7 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -49,7 +49,7 @@ jobs:
     env:
       REPO_URL: ${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/payments-api
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: assume the ECR push role (OIDC, main branch only)
         uses: aws-actions/configure-aws-credentials@v4
         with:
