@@ -1,0 +1,7 @@
+NOT RUN YET.
+
+This file is the evidence of the point in time restore drill. Generate it with:
+
+  scripts/restore-drill.sh staging https://<staging-alb-dns> 2>&1 | tee docs/restore-drill-log.txt
+
+and commit the result (or replace this file with a screenshot of the same run).
