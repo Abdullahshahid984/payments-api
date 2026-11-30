@@ -189,3 +189,4 @@ Claude Code (Anthropic, Claude Sonnet 5.5) was used to draft the application, Te
 - Autoscaling for the service, and an alarm on task count below desired.
 - `tflint` and `trivy config` on the Terraform in the PR checks, and Infracost to put the cost diff on each PR.
 - Lock files for macOS and Windows (`terraform providers lock -platform=...`); the committed ones cover linux_amd64, which is what CI uses.
+ 
