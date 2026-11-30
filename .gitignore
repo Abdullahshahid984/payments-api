@@ -1,0 +1,11 @@
+node_modules/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+# local tfvars may hold account specific values
+*.auto.tfvars
+.env
+.env.*

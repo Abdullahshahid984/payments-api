@@ -1,0 +1,60 @@
+name: rollback
+
+# Break-glass but still controlled: redeploy a previous image (by commit SHA) to
+# an environment. It goes through the same Terraform apply, the same deploy role
+# and the same smoke test as a normal deploy, and production still needs approval
+# from a reviewer. Run it from main: Actions > rollback > Run workflow.
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Environment to roll back
+        type: choice
+        options: [production, staging]
+        default: production
+      commit_sha:
+        description: Full commit SHA of the last known good build (its image tag in ECR)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    name: find the digest for that commit
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      contents: read
+    outputs:
+      image: ${{ steps.digest.outputs.image }}
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/payments-gha-ecr-push
+          aws-region: us-east-1
+      - id: digest
+        env:
+          SHA: ${{ inputs.commit_sha }}
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "commit_sha must be a full 40 character SHA"; exit 1; }
+          digest=$(aws ecr describe-images --repository-name payments-api \
+            --image-ids imageTag="$SHA" --query 'imageDetails[0].imageDigest' --output text)
+          echo "image=${{ vars.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/payments-api@${digest}" >> "$GITHUB_OUTPUT"
+
+  rollback:
+    needs: resolve
+    permissions:
+      id-token: write
+      contents: read
+    uses: ./.github/workflows/_deploy.yml
+    with:
+      environment: ${{ inputs.environment }}
+      image: ${{ needs.resolve.outputs.image }}
