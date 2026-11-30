@@ -113,6 +113,7 @@ module "github_oidc" {
   source = "../modules/github_oidc"
 
   github_repository  = var.github_repository
+  subject_prefix     = var.github_subject_prefix
   state_bucket_arn   = aws_s3_bucket.state.arn
   ecr_repository_arn = aws_ecr_repository.api.arn
   environments       = ["staging", "production"]

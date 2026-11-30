@@ -9,6 +9,7 @@ data "aws_caller_identity" "current" {}
 locals {
   account_id = data.aws_caller_identity.current.account_id
   repo       = var.github_repository
+  sub_prefix = coalesce(var.subject_prefix, "repo:${var.github_repository}")
   oidc_arn   = aws_iam_openid_connect_provider.github.arn
 }
 
@@ -44,10 +45,10 @@ data "aws_iam_policy_document" "trust" {
 locals {
   role_subjects = merge(
     {
-      plan     = "repo:${local.repo}:pull_request"
-      ecr-push = "repo:${local.repo}:ref:refs/heads/main"
+      plan     = "${local.sub_prefix}:pull_request"
+      ecr-push = "${local.sub_prefix}:ref:refs/heads/main"
     },
-    { for e in var.environments : "deploy-${e}" => "repo:${local.repo}:environment:${e}" },
+    { for e in var.environments : "deploy-${e}" => "${local.sub_prefix}:environment:${e}" },
   )
 }
 

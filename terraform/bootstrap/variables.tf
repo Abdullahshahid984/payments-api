@@ -18,3 +18,9 @@ variable "allow_teardown" {
   type        = bool
   default     = false
 }
+
+variable "github_subject_prefix" {
+  description = "Start of GitHub's OIDC sub claim, see modules/github_oidc. Null uses repo:<owner>/<name>."
+  type        = string
+  default     = null
+}
